@@ -4,6 +4,7 @@
 # The main conversation dispatches edits to a worker; it does not make them.
 # This hook blocks an edit to a project file when the call comes from the
 # main conversation, and lets every call made inside a subagent through.
+# A file outside the project directory is not a project file: it is let through.
 #
 # The script always exits 0. To block a call it prints a PreToolUse "deny"
 # decision as JSON on stdout; printing nothing lets the call go ahead. A crash,
@@ -30,16 +31,60 @@ case "$input" in
   *'"permission_mode":"plan"'*|*'"permission_mode": "plan"'*) exit 0 ;;
 esac
 
-# The file being edited: the first real file_path or notebook_path key.
-pair=$(printf '%s' "$input" | grep -oE '"(file_path|notebook_path)"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"' | head -n 1)
+# Pick two keys out of the input, each at its first real occurrence:
+#   pair     the file being edited (file_path or notebook_path)
+#   cwdpair  the session's working directory (cwd)
+pairs=$(printf '%s' "$input" | grep -oE '"(file_path|notebook_path|cwd)"[[:space:]]*:[[:space:]]*"([^"\\]|\\.)*"')
+pair=
+cwdpair=
+while IFS= read -r line; do
+  case "$line" in
+    '"cwd"'*) [ -z "$cwdpair" ] && cwdpair=$line ;;
+    ?*) [ -z "$pair" ] && pair=$line ;;
+  esac
+done <<EOF
+$pairs
+EOF
 [ -z "$pair" ] && exit 0
 
-# Drop the key, undo JSON escaping of \ and /, and compare in lower case with
-# forward slashes so Windows and POSIX paths are handled the same way.
-path=$(printf '%s' "$pair" \
-  | sed -E -e 's/^"[a-z_]+"[[:space:]]*:[[:space:]]*"//' -e 's/"$//' -e 's|\\\\|/|g' -e 's|\\/|/|g' \
+# One pass over three lines: the edited file, cwd, and CLAUDE_PROJECT_DIR.
+# Each line is printed twice.
+#   First print:  key dropped, JSON escaping of \ and / undone, lower case.
+#                 For the edited file this is $path, used by the rules below.
+#   Second print: also forward slashes only, no doubled or trailing slash, and
+#                 the Git Bash form /d/foo written as d:/foo. These are
+#                 $npath, $ncwd and $nenv, used to tell inside from outside.
+decoded=$(printf '%s\n%s\n%s\n' "$pair" "$cwdpair" "${CLAUDE_PROJECT_DIR:-}" \
+  | sed -E -e '1,2s/^"[a-z_]+"[[:space:]]*:[[:space:]]*"//' -e '1,2s/"$//' -e 's|\\\\|/|g' -e 's|\\/|/|g' \
+      -e p \
+      -e 's|\\|/|g' -e 's|//+|/|g' -e 's|^/([A-Za-z])/|\1:/|' -e 's|^/([A-Za-z])$|\1:|' -e 's|/$||' \
   | tr 'A-Z' 'a-z')
+{
+  IFS= read -r path
+  IFS= read -r npath
+  IFS= read -r unused
+  IFS= read -r ncwd
+  IFS= read -r unused
+  IFS= read -r nenv
+} <<EOF
+$decoded
+EOF
 [ -z "$path" ] && exit 0
+
+# The project directory: CLAUDE_PROJECT_DIR when it is set, otherwise cwd.
+root=${nenv:-$ncwd}
+
+# A file outside the project directory is let through. A file inside it goes
+# on to the rules below, and so does every case that cannot be decided: no
+# project directory, a relative path, or a path with a .. segment.
+case "$root" in
+  /*|[a-z]:|[a-z]:/*)
+    case "$npath" in
+      */../*|*/..) ;;
+      "$root"|"$root"/*) ;;
+      /*|[a-z]:/*) exit 0 ;;
+    esac ;;
+esac
 
 case "$path" in
   */.claude/worktrees/*) ;;      # a worker's worktree is not the main conversation's to edit

@@ -13,7 +13,7 @@
 ## 主視窗怎麼運作
 
 - 你說要改什麼，主視窗把它記進 `WIP.md`，判斷它和進行中的任務有沒有衝突，派給背景執行者，然後馬上把對話還給你。改程式碼、跑建置和測試都在背景進行，輸出不會洗掉主視窗的內容。
-- 主視窗自己改不了專案檔案：守門 hook 會擋下它的修改，並告訴它改成派工。它能寫的只有 `WIP.md`、專案的 CLAUDE.md 和 `docs/` 底下的 Markdown 文件。
+- 主視窗自己改不了專案檔案：守門 hook 會擋下它的修改，並告訴它改成派工。專案裡它能寫的只有 `WIP.md`、專案的 CLAUDE.md 和 `docs/` 底下的 Markdown 文件。專案目錄以外的檔案（例如暫存資料夾）不在守門範圍內。
 - 和進行中的任務沒有衝突的，會同時做：第二個以後在獨立的 git worktree 裡做，完成後由主視窗合併。有衝突的排隊，前一個落地後自動接著做。
 - 執行者做完還叫得回來。排隊的後續任務會交給剛做完前一個任務的同一個執行者；閒置的隔離執行者會留著它的 worktree 給下一個任務用，省掉重新建置。同一個執行者最多連做 3 個任務。
 - 執行者驗證通過後會自動 commit 到你目前的分支，不 push。不想讓它自動 commit 的專案，在專案 CLAUDE.md 的 Git 段寫明；那個專案就一次只做一個任務。
@@ -99,7 +99,8 @@ cp ~/.claude/claude_rule/agents/*.md ~/.claude/agents/
 `hooks/cr-guard.sh` 在每次 Edit、Write、NotebookEdit 之前執行：
 
 - 呼叫來自子代理（執行者）：放行。
-- 呼叫來自主視窗，而且目標是專案檔案：擋下，並告訴它改成派工。
+- 呼叫來自主視窗，而且目標是專案目錄內的檔案：擋下，並告訴它改成派工。
+- 目標在專案目錄以外：放行。專案目錄取環境變數 `CLAUDE_PROJECT_DIR`，沒有值就取 hook 輸入的 `cwd`；兩個都取不到，或路徑是相對路徑、含有 `..`，就當成專案內處理。
 - 主視窗寫 `WIP.md`、CLAUDE.md、`docs/` 底下的 Markdown、Claude Code 自己的檔案（`.claude/` 底下，例如計畫檔和記憶），以及 plan 模式：放行。
 
 要注意的事：
@@ -163,7 +164,7 @@ cp ~/.claude/claude_rule/agents/*.md ~/.claude/agents/
 | `rules/core.md` | 核心規則：主對話只調度、分級、流程對照、驗證、待決事項、停損、回報格式 | 每個 session |
 | `agents/cr-worker.md` | 就地執行者：在工作目錄實作、驗證、commit | 主視窗派工時 |
 | `agents/cr-worker-isolated.md` | 隔離執行者：在自己的 worktree 實作，由主視窗合併 | 主視窗派工、而工作目錄有人在用時 |
-| `hooks/cr-guard.sh` | 守門 hook：擋下主視窗對專案檔案的修改 | 每次 Edit、Write、NotebookEdit 之前 |
+| `hooks/cr-guard.sh` | 守門 hook：擋下主視窗對專案目錄內檔案的修改 | 每次 Edit、Write、NotebookEdit 之前 |
 | `procedures/dispatch.md` | 派工、重複使用執行者、驗收、落地、收尾，以及 `WIP.md` 的格式 | 第一次派工時 |
 | `procedures/parallel-lanes.md` | 多個問題一次分診、分組、平行派出 | 說「平行處理」時 |
 | `procedures/change.md` | 修改或加功能前要回答的六個問題 | M、L 級任務 |
@@ -185,7 +186,7 @@ cp ~/.claude/claude_rule/agents/*.md ~/.claude/agents/
 
 ## 限制
 
-- 核心規則是給模型的指示，不是強制機制。強制的只有守門 hook 管的那一件事：主視窗不能用編輯工具改專案檔案。
+- 核心規則是給模型的指示，不是強制機制。強制的只有守門 hook 管的那一件事：主視窗不能用編輯工具改專案目錄內的檔案。
 - 其他不能有差異的步驟，例如收工前一定要跑全套測試，要另外用 hook 或 CI 來強制。
 - 同時做多個任務需要 git，而且專案允許自動 commit。隔離執行者的 worktree 是全新的 checkout：沒有建置快取，被 gitignore 的本機設定和外部函式庫也不在裡面。建置不起來時它會回報，主視窗會改成排隊就地做。要讓 worktree 帶上被 gitignore 的檔案，在專案根目錄加 `.worktreeinclude`。
 - 兩個任務同時跑測試會共用同一台機器。測試會搶同一個連接埠、模擬器或固定路徑的專案，在專案 CLAUDE.md 的 Git 段寫明不能平行。
